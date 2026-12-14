@@ -7,3 +7,4 @@ dist
 .firebase
 tsconfig.tsbuildinfo
 *-debug.log
+functions/lib

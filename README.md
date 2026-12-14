@@ -91,6 +91,20 @@ Instead of venting into the void, every tap gives residents a 5-second way to lo
   - Local-first IndexedDB / LocalStorage fallback
   - Real-time Cloud Firestore sync (`clean_greystones_reports`, `clean_greystones_bins`, `clean_greystones_events`)
 - **Hosting & Infrastructure:** Firebase Hosting + Google Trust Services SSL on `https://cleangreystones.ie`
+- **Photo triage:** Optional photo and note scoring calls the Cloud Function `triageCleanGreystonesCivicReport` (codebase `clean-greystones`, region `europe-west1`). The browser does not receive a Gemini API key.
+
+### Photo triage secret
+
+The function reads Secret Manager secret `CLEAN_GREYSTONES_GEMINI_API_KEY`. That name is only for Clean Greystones. Do not set or rotate the property-decision-matrix secret `GEMINI_API_KEY` for this app. This repo does not deploy `ingestPropertyUrls` or `evaluatePropertyDecisions`.
+
+One-time setup from this repository, after `npm ci` in `functions/`:
+
+```bash
+npx -y firebase-tools@latest functions:secrets:set CLEAN_GREYSTONES_GEMINI_API_KEY --project rapid-prototyping-4134c
+npx -y firebase-tools@latest deploy --only functions:clean-greystones:triageCleanGreystonesCivicReport --project rapid-prototyping-4134c
+```
+
+Deploy that function only. Do not run a project-wide functions deploy from the other repository as part of this change. Hosting does not need a Gemini environment variable. If a local env file still has a client Gemini key, delete that variable so Vite cannot inline it. The function allows public Cloud Run invocation and then requires the Firebase ID token the app already gets from anonymous sign-in. Browser callers must come from `https://cleangreystones.ie`, `https://www.cleangreystones.ie`, or localhost.
 
 ---
 
@@ -109,8 +123,11 @@ npm install
 # Type check
 npm run typecheck
 
-# Run test suite (33 unit & integration tests)
+# Run test suite
 npm test
+
+# Cloud Functions unit tests (mocked Gemini client; no live Google calls)
+npm --prefix functions test
 
 # Build production bundle
 npm run build

@@ -470,11 +470,59 @@ describe('Clean Greystones Product Metrics & Secure Admin Suite', () => {
       'https://*.google.com',
       'https://*.basemaps.cartocdn.com',
       'https://*.tile.openstreetmap.org',
+      'https://europe-west1-rapid-prototyping-4134c.cloudfunctions.net',
     ]) {
       assert.ok(
         connectSrc.includes(requiredOrigin),
         `CSP connect-src must permit ${requiredOrigin} so Service Worker transitions never block map tiles or fonts`
       );
     }
+  });
+
+  it('keeps Gemini API key material out of the client, env example, and docs', () => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    const keyAccess = new RegExp(
+      [
+        ['VITE', 'GEMINI'].join('_'),
+        ['x-goog', 'api-key'].join('-'),
+        ['generativelanguage', 'googleapis', 'com'].join('\\.'),
+      ].join('|')
+    );
+    const files: string[] = [];
+    const walk = (dir: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === 'node_modules' || entry.name === 'dist' || entry.name === 'lib') continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else files.push(full);
+      }
+    };
+    walk(path.join(repoRoot, 'src'));
+    for (const extra of ['.env.example', 'README.md', 'PRD.md', 'DESIGN.md', 'GRAPH_DESIGN.md']) {
+      files.push(path.join(repoRoot, extra));
+    }
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8');
+      assert.equal(
+        keyAccess.test(text),
+        false,
+        `${path.relative(repoRoot, file)} must not read a Gemini API key or call the Gemini API`
+      );
+    }
+
+    const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+    assert.match(readme, /CLEAN_GREYSTONES_GEMINI_API_KEY/);
+    assert.match(readme, /functions:secrets:set/);
+    assert.match(readme, /functions:clean-greystones:triageCleanGreystonesCivicReport/);
+
+    const firebaseConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, 'firebase.json'), 'utf8'));
+    assert.ok(Array.isArray(firebaseConfig.functions));
+    assert.equal(firebaseConfig.functions.length, 1);
+    assert.equal(firebaseConfig.functions[0].codebase, 'clean-greystones');
+    assert.equal(firebaseConfig.functions[0].source, 'functions');
+    assert.notEqual(firebaseConfig.functions[0].codebase, 'default');
+    const serialized = JSON.stringify(firebaseConfig);
+    assert.equal(serialized.includes('ingestPropertyUrls'), false);
+    assert.equal(serialized.includes('evaluatePropertyDecisions'), false);
   });
 });
