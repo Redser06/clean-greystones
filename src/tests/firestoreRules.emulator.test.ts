@@ -786,4 +786,26 @@ describe('Firestore Security Rules Emulator Suite (PR #21 Review Hardening)', ()
     // ALLOW: verified admin writing admin_roles
     await assertSucceeds(setDoc(doc(adminDb, 'admin_roles', 'new-admin-uid'), { role: 'admin' }));
   });
+
+  it('denies every client read and write on clean_greystones_triage_quota', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const rawDb = context.firestore();
+      await setDoc(doc(rawDb, 'clean_greystones_triage_quota', 'global_2026-12-14'), { count: 1 });
+    });
+
+    const unauthDb = testEnv.unauthenticatedContext().firestore();
+    const anonDb = testEnv.authenticatedContext('anon-uid-1').firestore();
+    const adminDb = testEnv.authenticatedContext('admin-uid-1', { admin: true }).firestore();
+
+    for (const db of [unauthDb, anonDb, adminDb]) {
+      await assertFails(getDoc(doc(db, 'clean_greystones_triage_quota', 'global_2026-12-14')));
+      await assertFails(
+        setDoc(doc(db, 'clean_greystones_triage_quota', 'uid_2026-12-14_anon-uid-1'), { count: 1 })
+      );
+      await assertFails(
+        updateDoc(doc(db, 'clean_greystones_triage_quota', 'global_2026-12-14'), { count: 2 })
+      );
+      await assertFails(deleteDoc(doc(db, 'clean_greystones_triage_quota', 'global_2026-12-14')));
+    }
+  });
 });

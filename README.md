@@ -91,6 +91,25 @@ Instead of venting into the void, every tap gives residents a 5-second way to lo
   - Local-first IndexedDB / LocalStorage fallback
   - Real-time Cloud Firestore sync (`clean_greystones_reports`, `clean_greystones_bins`, `clean_greystones_events`)
 - **Hosting & Infrastructure:** Firebase Hosting + Google Trust Services SSL on `https://cleangreystones.ie`
+- **Photo triage:** Optional photo and note scoring calls the Cloud Function `triageCleanGreystonesCivicReport` (codebase `clean-greystones`, region `europe-west1`). The browser does not receive a Gemini API key.
+
+### Photo triage secret
+
+The function reads Secret Manager secret `CLEAN_GREYSTONES_GEMINI_API_KEY`. That name is only for Clean Greystones. Do not set or rotate the property-decision-matrix secret `GEMINI_API_KEY` for this app. This repo does not deploy `ingestPropertyUrls` or `evaluatePropertyDecisions`.
+
+Each signed-in caller, including anonymous auth, is limited to 10 triage calls per UTC day, and the whole site is limited to 200 per UTC day. Both counters are incremented together in one Firestore transaction in `clean_greystones_triage_quota` before Gemini is called. Clients cannot read or write that collection. No composite index is required, because the function addresses documents by id. Override the defaults with function params or environment variables `CLEAN_GREYSTONES_TRIAGE_UID_DAILY_LIMIT` and `CLEAN_GREYSTONES_TRIAGE_GLOBAL_DAILY_LIMIT` (positive integers). Invalid values keep the defaults.
+
+One-time setup from this repository:
+
+```bash
+npm ci --prefix functions
+npx -y firebase-tools@latest functions:secrets:set CLEAN_GREYSTONES_GEMINI_API_KEY --project rapid-prototyping-4134c
+npx -y firebase-tools@latest deploy --only functions:clean-greystones:triageCleanGreystonesCivicReport --project rapid-prototyping-4134c
+```
+
+In Google Cloud Console, set a per-day quota on this Gemini API key itself (a per-key quota or key restriction). Do not set a project-level Generative Language quota: this Firebase project is shared with property-decision-matrix, and a project quota would also cap that app. That console step is outside this repo. Do not run a project-wide functions deploy from the other repository as part of this change. Hosting does not need a Gemini environment variable. If a local env file still has a client Gemini key, delete that variable. Client code reads only named `import.meta.env.VITE_*` fields, and the production bundle check rejects any other `VITE_` name. Merging this pull request deploys the Firestore rules change with the existing hosting workflow (`firestore:rules` only). The function allows public Cloud Run invocation and then requires the Firebase ID token the app already gets from anonymous sign-in. Browser callers must come from `https://cleangreystones.ie` or `https://www.cleangreystones.ie`. Localhost is allowed only when `CLEAN_GREYSTONES_ALLOW_LOCAL_ORIGINS=true` or the Functions emulator is running.
+
+After the function deploy, a single unauthenticated POST to the function URL should return 401. Do not use that check as a load test.
 
 ---
 
@@ -109,8 +128,11 @@ npm install
 # Type check
 npm run typecheck
 
-# Run test suite (33 unit & integration tests)
+# Run test suite
 npm test
+
+# Cloud Functions unit tests (mocked Gemini client; no live Google calls)
+npm --prefix functions test
 
 # Build production bundle
 npm run build

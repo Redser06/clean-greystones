@@ -32,7 +32,7 @@ import {
 } from './utils/graphEngine';
 import {
   evaluateCivicReportDecision,
-  isGeminiDecisionConfigured,
+  GeminiTriageUnconfiguredError,
 } from './utils/geminiDecision';
 import { GreystonesMapView } from './components/GreystonesMapView';
 import { AdminBackendView } from './components/AdminBackendView';
@@ -774,11 +774,6 @@ export function App() {
   const runPhotoAndNoteDecisionTriage = (photoDataUrl: string | null, noteText: string) => {
     triageAbortRef.current?.abort();
 
-    if (!isGeminiDecisionConfigured()) {
-      setDecisionTriage({ status: 'unconfigured' });
-      return;
-    }
-
     const controller = new AbortController();
     triageAbortRef.current = controller;
     setDecisionTriage({ status: 'evaluating' });
@@ -806,12 +801,13 @@ export function App() {
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
+        if (err instanceof GeminiTriageUnconfiguredError) {
+          setDecisionTriage({ status: 'unconfigured' });
+          return;
+        }
         setDecisionTriage({
           status: 'error',
-          message:
-            err instanceof Error
-              ? err.message
-              : 'Could not reach Gemini Decisions API for photo triage.',
+          message: err instanceof Error ? err.message : 'Could not reach photo triage.',
         });
       });
   };
@@ -2451,15 +2447,15 @@ ${residentSignOff || 'A concerned Greystones resident'}`;
                         {decisionTriage.status === 'idle' && (
                           <p className="text-[11px] text-muted leading-snug">
                             Attach a photo or add a note to evaluate civic relevance, GDPR/privacy
-                            safety, and footpath hazard score in one pass.
+                            safety, and footpath hazard score in one pass. The stripped photo and
+                            note are sent to Google for that check.
                           </p>
                         )}
 
                         {decisionTriage.status === 'unconfigured' && (
                           <p className="text-[11px] text-muted leading-snug">
-                            Local EXIF stripping and Node N13 GDPR regex guardrails active (set{' '}
-                            <code className="font-mono">VITE_GEMINI_API_KEY</code> for live{' '}
-                            <code className="font-mono">gemini-decision-1</code> multimodal scoring).
+                            Local EXIF stripping and GDPR text checks are active. Live photo scoring
+                            runs on the server and is not configured yet.
                           </p>
                         )}
 
