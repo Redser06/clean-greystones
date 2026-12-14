@@ -30,21 +30,50 @@ import {
 } from 'firebase/auth';
 import { CivicActionEvent, DailyFoulingSnapshot, FoulingReport, PublicBin } from '../types';
 
-const env =
-  (typeof import.meta !== 'undefined'
-    ? (import.meta as unknown as { env?: Record<string, string> }).env
-    : undefined) ||
-  (typeof process !== 'undefined'
-    ? (process.env as Record<string, string>)
-    : undefined);
+function readVite(read: () => string | undefined): string | undefined {
+  try {
+    const value = read();
+    return typeof value === 'string' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function readBuildEnv(viteValue: string | undefined, processValue: string | undefined, fallback = ''): string {
+  const fromVite = typeof viteValue === 'string' ? viteValue.trim() : '';
+  const fromProcess = typeof processValue === 'string' ? processValue.trim() : '';
+  return fromVite || fromProcess || fallback;
+}
 
 const firebaseConfig = {
-  projectId: env?.VITE_FIREBASE_PROJECT_ID || 'rapid-prototyping-4134c',
-  appId: env?.VITE_FIREBASE_APP_ID || '',
-  storageBucket: env?.VITE_FIREBASE_STORAGE_BUCKET || 'rapid-prototyping-4134c.firebasestorage.app',
-  apiKey: env?.VITE_FIREBASE_API_KEY || '',
-  authDomain: env?.VITE_FIREBASE_AUTH_DOMAIN || 'rapid-prototyping-4134c.firebaseapp.com',
-  messagingSenderId: env?.VITE_FIREBASE_MESSAGING_SENDER_ID || '285060831800',
+  projectId: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_PROJECT_ID),
+    process.env.VITE_FIREBASE_PROJECT_ID,
+    'rapid-prototyping-4134c'
+  ),
+  appId: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_APP_ID),
+    process.env.VITE_FIREBASE_APP_ID
+  ),
+  storageBucket: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_STORAGE_BUCKET),
+    process.env.VITE_FIREBASE_STORAGE_BUCKET,
+    'rapid-prototyping-4134c.firebasestorage.app'
+  ),
+  apiKey: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_API_KEY),
+    process.env.VITE_FIREBASE_API_KEY
+  ),
+  authDomain: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_AUTH_DOMAIN),
+    process.env.VITE_FIREBASE_AUTH_DOMAIN,
+    'rapid-prototyping-4134c.firebaseapp.com'
+  ),
+  messagingSenderId: readBuildEnv(
+    readVite(() => import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID),
+    process.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+    '285060831800'
+  ),
 };
 
 export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
@@ -82,12 +111,11 @@ export async function verifyUserAdminRole(user: User | null | undefined): Promis
     }
 
     // 2. Check user email against configured admin emails
-    const adminEmailsEnv =
-      (typeof import.meta !== 'undefined'
-        ? (import.meta as unknown as { env?: Record<string, string> }).env?.VITE_ADMIN_EMAILS
-        : undefined) ||
-      (typeof process !== 'undefined' ? process.env?.VITE_ADMIN_EMAILS : undefined) ||
-      'admin@cleangreystones.ie';
+    const adminEmailsEnv = readBuildEnv(
+      readVite(() => import.meta.env.VITE_ADMIN_EMAILS),
+      process.env.VITE_ADMIN_EMAILS,
+      'admin@cleangreystones.ie'
+    );
 
     const allowedEmails = adminEmailsEnv
       .split(',')

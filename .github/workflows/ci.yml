@@ -72,6 +72,7 @@ jobs:
           VITE_FIREBASE_STORAGE_BUCKET: rapid-prototyping-4134c.firebasestorage.app
           VITE_FIREBASE_AUTH_DOMAIN: rapid-prototyping-4134c.firebaseapp.com
           VITE_FIREBASE_MESSAGING_SENDER_ID: '285060831800'
+          VITE_ENV_CANARY: must-not-appear-in-bundle
         run: npm run build
 
       - name: Reject Gemini keys in the client bundle

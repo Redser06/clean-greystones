@@ -501,13 +501,18 @@ describe('Clean Greystones Product Metrics & Secure Admin Suite', () => {
     for (const extra of ['.env.example', 'README.md', 'PRD.md', 'DESIGN.md', 'GRAPH_DESIGN.md']) {
       files.push(path.join(repoRoot, extra));
     }
+    const wholeEnv = /import\.meta\.env(?!\.(?:VITE_[A-Z0-9_]+|PROD|DEV|MODE|BASE_URL|SSR)\b)|process\.env(?!\.(?:VITE_[A-Z0-9_]+|NODE_ENV)\b)/;
     for (const file of files) {
       const text = fs.readFileSync(file, 'utf8');
+      const relative = path.relative(repoRoot, file);
       assert.equal(
         keyAccess.test(text),
         false,
-        `${path.relative(repoRoot, file)} must not read a Gemini API key or call the Gemini API`
+        `${relative} must not read a Gemini API key or call the Gemini API`
       );
+      if (relative.startsWith('src/') && !relative.includes(`${path.sep}tests${path.sep}`)) {
+        assert.equal(wholeEnv.test(text), false, `${relative} must read env vars statically by name`);
+      }
     }
 
     const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');

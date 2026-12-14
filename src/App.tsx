@@ -2447,7 +2447,8 @@ ${residentSignOff || 'A concerned Greystones resident'}`;
                         {decisionTriage.status === 'idle' && (
                           <p className="text-[11px] text-muted leading-snug">
                             Attach a photo or add a note to evaluate civic relevance, GDPR/privacy
-                            safety, and footpath hazard score in one pass.
+                            safety, and footpath hazard score in one pass. The stripped photo and
+                            note are sent to Google for that check.
                           </p>
                         )}
 

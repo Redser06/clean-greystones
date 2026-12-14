@@ -280,5 +280,11 @@ service cloud.firestore {
       allow read: if request.auth != null && (request.auth.uid == userId || isAdmin());
       allow write: if isAdmin();
     }
+
+    // Server-only daily Gemini triage counters. The Admin SDK bypasses these rules.
+    // No client, including an admin custom-claim user, may read or write them.
+    match /clean_greystones_triage_quota/{docId} {
+      allow read, write: if false;
+    }
   }
 }

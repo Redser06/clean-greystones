@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 import {
   GEMINI_DECISIONS_ENDPOINT,
   GEMINI_DECISION_MODEL,
+  GEMINI_FETCH_TIMEOUT_MS,
+  MAX_BODY_CHARS,
   TRIAGE_FUNCTION_NAME,
   buildCivicReportDecisionRequest,
   handleTriageCleanGreystonesCivicReport,
@@ -14,7 +16,18 @@ import {
   type TriageDeps,
   type TriageHttpRequest,
   type TriageHttpResponse,
+  type TriageQuotaResult,
 } from '../civicTriage.ts';
+import { verifyCleanGreystonesCaller } from '../index.ts';
+import {
+  DEFAULT_GLOBAL_DAILY_LIMIT,
+  DEFAULT_UID_DAILY_LIMIT,
+  TRIAGE_QUOTA_COLLECTION,
+  consumeTriageQuota,
+  createMemoryQuotaDatabase,
+  readTriageQuotaLimits,
+  utcQuotaDay,
+} from '../triageQuota.ts';
 
 const TEST_API_KEY = 'test-gemini-key-not-a-real-secret';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -80,7 +93,8 @@ function createHarness(init?: {
 
 function depsWithFetch(
   fetchFn: TriageDeps['fetchFn'],
-  apiKey = TEST_API_KEY
+  apiKey = TEST_API_KEY,
+  consumeQuota?: TriageDeps['consumeQuota']
 ): TriageDeps {
   return {
     getApiKey: () => apiKey,
@@ -89,6 +103,12 @@ function depsWithFetch(
       return { uid: 'anon-resident' };
     },
     fetchFn,
+    allowLocalOrigins: true,
+    consumeQuota:
+      consumeQuota ??
+      (async () => {
+        return { allowed: true };
+      }),
   };
 }
 
@@ -96,8 +116,10 @@ describe('Clean Greystones civic triage function', () => {
   it('allowlists the public site and localhost dev origins only', () => {
     assert.equal(isTriageOriginAllowed('https://cleangreystones.ie'), true);
     assert.equal(isTriageOriginAllowed('https://www.cleangreystones.ie'), true);
-    assert.equal(isTriageOriginAllowed('http://localhost:5173'), true);
-    assert.equal(isTriageOriginAllowed('http://127.0.0.1:4173'), true);
+    assert.equal(isTriageOriginAllowed('http://localhost:5173', true), true);
+    assert.equal(isTriageOriginAllowed('http://127.0.0.1:4173', true), true);
+    assert.equal(isTriageOriginAllowed('http://localhost:5173'), false);
+    assert.equal(isTriageOriginAllowed('http://127.0.0.1:4173'), false);
     assert.equal(isTriageOriginAllowed('https://cleangreystones.ie.evil.com'), false);
     assert.equal(isTriageOriginAllowed('http://cleangreystones.ie'), false);
     assert.equal(isTriageOriginAllowed('https://evil.com'), false);
@@ -357,5 +379,202 @@ describe('Clean Greystones civic triage function', () => {
     assert.match(clientSource, new RegExp(TRIAGE_FUNCTION_NAME));
     assert.match(clientSource, /europe-west1-rapid-prototyping-4134c\.cloudfunctions\.net/);
     assert.doesNotMatch(clientSource, /VITE_GEMINI|x-goog-api-key|generativelanguage\.googleapis\.com/);
+    assert.match(indexSource, /maxInstances:\s*2/);
+    assert.match(indexSource, /concurrency:\s*5/);
+
+    const rules = fs.readFileSync(path.join(repoRoot, 'firestore.rules'), 'utf8');
+    assert.match(rules, new RegExp(`match /${TRIAGE_QUOTA_COLLECTION}/\\{docId\\}`));
+    assert.match(rules, /allow read, write: if false;/);
+  });
+
+  it('returns 429 and does not call Gemini when the per-uid or global daily cap is already spent', async () => {
+    const cases: Array<{ scope: 'uid' | 'global'; error: RegExp }> = [
+      { scope: 'uid', error: /limit reached for today/i },
+      { scope: 'global', error: /at capacity for today/i },
+    ];
+
+    for (const item of cases) {
+      let fetchCalls = 0;
+      const logs: Array<{ status: number; uid?: string; code?: string }> = [];
+      const harness = createHarness({
+        authorization: 'Bearer valid-token',
+        body: { note: 'Footpath mess beside the bin' },
+      });
+      const consumeQuota = async (): Promise<TriageQuotaResult> => {
+        return { allowed: false, scope: item.scope };
+      };
+      await handleTriageCleanGreystonesCivicReport(
+        harness.req,
+        harness.res,
+        {
+          ...depsWithFetch(async () => {
+            fetchCalls += 1;
+            throw new Error('live Gemini call is not allowed in tests');
+          }, TEST_API_KEY, consumeQuota),
+          log: (event) => logs.push(event),
+        }
+      );
+      assert.equal(fetchCalls, 0);
+      assert.equal(harness.state.statusCode, 429);
+      const body = harness.state.jsonBody as { ok: boolean; code: string; error: string };
+      assert.equal(body.ok, false);
+      assert.equal(body.code, 'QUOTA_EXCEEDED');
+      assert.match(body.error, item.error);
+      assert.equal(JSON.stringify(body).includes(TEST_API_KEY), false);
+      assert.equal(logs.some((event) => event.status === 429 && event.uid === 'anon-resident'), true);
+      assert.equal(JSON.stringify(logs).includes(TEST_API_KEY), false);
+    }
+  });
+
+  it('fails closed when the quota store errors and still does not call Gemini', async () => {
+    let fetchCalls = 0;
+    const harness = createHarness({
+      authorization: 'Bearer valid-token',
+      body: { note: 'Footpath mess beside the bin' },
+    });
+    await handleTriageCleanGreystonesCivicReport(
+      harness.req,
+      harness.res,
+      depsWithFetch(
+        async () => {
+          fetchCalls += 1;
+          throw new Error('live Gemini call is not allowed in tests');
+        },
+        TEST_API_KEY,
+        async () => {
+          throw new Error('firestore unavailable');
+        }
+      )
+    );
+    assert.equal(fetchCalls, 0);
+    assert.equal(harness.state.statusCode, 503);
+    assert.equal((harness.state.jsonBody as { code: string }).code, 'QUOTA_UNAVAILABLE');
+    assert.equal(JSON.stringify(harness.state.jsonBody).includes('firestore'), false);
+  });
+
+  it('increments per-uid and global UTC-day counters atomically and stops before either cap', async () => {
+    const db = createMemoryQuotaDatabase();
+    const day = '2026-12-14';
+    const limits = { perUidPerDay: 2, globalPerDay: 3, day };
+
+    const first = await consumeTriageQuota(db, { uid: 'user-a', ...limits });
+    const second = await consumeTriageQuota(db, { uid: 'user-a', ...limits });
+    const thirdSameUid = await consumeTriageQuota(db, { uid: 'user-a', ...limits });
+    assert.equal(first.allowed, true);
+    assert.equal(second.allowed, true);
+    assert.deepEqual(thirdSameUid, { allowed: false, scope: 'uid' });
+
+    const otherUid = await consumeTriageQuota(db, { uid: 'user-b', ...limits });
+    const overGlobal = await consumeTriageQuota(db, { uid: 'user-c', ...limits });
+    assert.equal(otherUid.allowed, true);
+    assert.deepEqual(overGlobal, { allowed: false, scope: 'global' });
+
+    const nextDay = await consumeTriageQuota(db, { uid: 'user-a', ...limits, day: '2026-12-15' });
+    assert.equal(nextDay.allowed, true);
+
+    const raced = createMemoryQuotaDatabase();
+    const parallel = await Promise.all([
+      consumeTriageQuota(raced, { uid: 'user-a', day, perUidPerDay: 1, globalPerDay: 10 }),
+      consumeTriageQuota(raced, { uid: 'user-a', day, perUidPerDay: 1, globalPerDay: 10 }),
+    ]);
+    assert.equal(parallel.filter((result) => result.allowed).length, 1);
+
+    assert.equal(utcQuotaDay(new Date('2026-12-14T23:30:00.000Z')), '2026-12-14');
+    assert.equal(
+      readTriageQuotaLimits({
+        env: {
+          CLEAN_GREYSTONES_TRIAGE_UID_DAILY_LIMIT: '4',
+          CLEAN_GREYSTONES_TRIAGE_GLOBAL_DAILY_LIMIT: 'nope',
+        },
+        paramUid: () => 99,
+        paramGlobal: () => 500,
+      }).perUidPerDay,
+      4
+    );
+    assert.equal(
+      readTriageQuotaLimits({
+        env: {},
+        paramUid: () => {
+          throw new Error('params unavailable');
+        },
+        paramGlobal: () => 0,
+      }).perUidPerDay,
+      DEFAULT_UID_DAILY_LIMIT
+    );
+    assert.equal(
+      readTriageQuotaLimits({ env: {}, paramGlobal: () => 0 }).globalPerDay,
+      DEFAULT_GLOBAL_DAILY_LIMIT
+    );
+    assert.equal(TRIAGE_QUOTA_COLLECTION, 'clean_greystones_triage_quota');
+  });
+
+  it('rejects the wrong method, oversized content-length, bad base64, and an overlong note before Gemini', async () => {
+    let fetchCalls = 0;
+    const fetchFn: TriageDeps['fetchFn'] = async () => {
+      fetchCalls += 1;
+      throw new Error('live Gemini call is not allowed in tests');
+    };
+
+    const wrongMethod = createHarness({
+      method: 'GET',
+      authorization: 'Bearer valid-token',
+      body: { note: 'Footpath mess' },
+    });
+    await handleTriageCleanGreystonesCivicReport(wrongMethod.req, wrongMethod.res, depsWithFetch(fetchFn));
+    assert.equal(wrongMethod.state.statusCode, 405);
+
+    const tooLong = createHarness({
+      authorization: 'Bearer valid-token',
+      contentLength: String(MAX_BODY_CHARS + 1),
+      body: { note: 'Footpath mess' },
+    });
+    await handleTriageCleanGreystonesCivicReport(tooLong.req, tooLong.res, depsWithFetch(fetchFn));
+    assert.equal(tooLong.state.statusCode, 413);
+
+    const badBase64 = createHarness({
+      authorization: 'Bearer valid-token',
+      body: { photoDataUrl: 'data:image/jpeg;base64,%%%%' },
+    });
+    await handleTriageCleanGreystonesCivicReport(badBase64.req, badBase64.res, depsWithFetch(fetchFn));
+    assert.equal(badBase64.state.statusCode, 400);
+
+    const longNote = createHarness({
+      authorization: 'Bearer valid-token',
+      body: { note: 'a'.repeat(141) },
+    });
+    await handleTriageCleanGreystonesCivicReport(longNote.req, longNote.res, depsWithFetch(fetchFn));
+    assert.equal(longNote.state.statusCode, 400);
+    assert.equal(fetchCalls, 0);
+  });
+
+  it('drops a successful upstream body that echoes the API key and aborts a hung Gemini call', async () => {
+    const leaked = createHarness({
+      authorization: 'Bearer valid-token',
+      body: { note: 'Footpath mess beside the bin' },
+    });
+    let sawSignal = false;
+    await handleTriageCleanGreystonesCivicReport(
+      leaked.req,
+      leaked.res,
+      depsWithFetch(async (_url, init) => {
+        sawSignal = init?.signal instanceof AbortSignal;
+        return new Response(JSON.stringify({ ...validApiPayload, leak: TEST_API_KEY }), { status: 200 });
+      })
+    );
+    assert.equal(sawSignal, true);
+    assert.equal(leaked.state.statusCode, 502);
+    assert.equal(JSON.stringify(leaked.state.jsonBody).includes(TEST_API_KEY), false);
+    assert.equal(GEMINI_FETCH_TIMEOUT_MS < 30_000, true);
+
+    const caller = await verifyCleanGreystonesCaller('token', async () => ({ uid: 'anon-resident' }));
+    assert.equal(caller.uid, 'anon-resident');
+    await assert.rejects(
+      () => verifyCleanGreystonesCaller('token', async () => ({ uid: '' })),
+      /missing a uid/i
+    );
+    await assert.rejects(
+      () => verifyCleanGreystonesCaller('token', async () => { throw new Error('bad token'); }),
+      /bad token/i
+    );
   });
 });
